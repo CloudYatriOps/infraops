@@ -196,11 +196,15 @@ function ProjectDetail({ project, onBack, onDeleted }: { project: any; onBack: (
   const [error, setError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [trust, setTrust] = useState<any>(null)
+  const [reliability, setReliability] = useState<any>(null)
 
   const reloadAll = async (selectId?: string) => {
-    const [freshProj, scans] = await Promise.all([api.getProject(proj.id), api.listScans(proj.id)])
+    const [freshProj, scans, rel] = await Promise.all([
+      api.getProject(proj.id), api.listScans(proj.id), api.getReliability(proj.id).catch(() => null),
+    ])
     setProj(freshProj)
     setScansData(scans)
+    setReliability(rel)
     const targetId = selectId ?? scans.scans[0]?.scan_id
     const scan = targetId ? await api.getScan(proj.id, targetId) : null
     setSelectedScan(scan)
@@ -339,12 +343,39 @@ function ProjectDetail({ project, onBack, onDeleted }: { project: any; onBack: (
               <p style={{ marginBottom: 4 }}>
                 <strong style={{ color: 'var(--text)' }}>Policy:</strong> {trust.policy?.matched_rule ?? '(no policy action recorded for this task)'}
               </p>
+              <p style={{ marginBottom: 4 }}>
+                <strong style={{ color: 'var(--text)' }}>Approval identity:</strong>{' '}
+                {trust.approval_identity ?? '(not required / not decided for this action)'}
+              </p>
+              <p style={{ marginBottom: 4 }}>
+                <strong style={{ color: 'var(--text)' }}>AI provenance:</strong>{' '}
+                {trust.ai_provenance.length
+                  ? trust.ai_provenance.map((p: any, i: number) => (
+                      <span key={i}>{i > 0 && ', '}{p.provider}/{p.model}</span>
+                    ))
+                  : '(no AI call made for this action)'}
+              </p>
               <p style={{ marginBottom: 0 }}>
                 <strong style={{ color: 'var(--text)' }}>Rollback:</strong>{' '}
                 {trust.rollback.available === null ? 'not applicable (read-only scan)'
                   : trust.rollback.available ? 'available' : 'unavailable'}
               </p>
               <HelpNote topic="trust" />
+            </div>
+          )}
+
+          {/* RELIABILITY - Part 6: summary only, not the full dashboard. */}
+          {reliability && (
+            <div className="glass">
+              <h4>Reliability</h4>
+              <Table
+                columns={['Metric', 'Status', 'Value', 'Sample size']}
+                rows={Object.values(reliability.metrics).map((m: any) => [
+                  m.name, <StatusBadge value={m.status} />,
+                  m.value === null ? '—' : m.name === 'mean_remediation_time' ? `${m.value.toFixed(0)}s` : `${(m.value * 100).toFixed(0)}%`,
+                  `${m.denominator} (min ${m.min_sample_size})`,
+                ])}
+              />
             </div>
           )}
 
