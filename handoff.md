@@ -2127,3 +2127,35 @@ Dashboard, L5 automatic degradation, any AI-stack deletion.
   time fixed by moving the code rather than word-smithing it.
 - Full suite: 879 passed, 0 failed, 28 skipped (up from 859 - 20 new
   tests, no regressions).
+
+## PR Chain Consolidation + Release Status (no code changes this pass)
+
+Pure audit/verification pass - zero source changes. Status as of this
+check:
+
+- **P0 Trust Foundation: COMPLETE** (PR #2). **P1 Trust Hardening:
+  COMPLETE** (PR #3, AI stack consolidation delivered as an audited
+  authoritative-path decision, not a merge of the two stacks - see the
+  section above for why that's the correct, safer outcome). **P2/P3:
+  NOT STARTED.** Trust Dashboard (5-screen) and L5 autonomy: **NOT
+  STARTED.**
+- PR chain: #1 (governance/scan-lifecycle) -> #2 (P0, based on #1) -> #3
+  (P1, based on #2). All three MERGEABLE per GitHub, all still open.
+  #2/#3 show no CI runs - expected, not a defect: `.github/workflows/
+  ci.yml` triggers only on `pull_request: branches: [main]`, and neither
+  targets `main` yet (by design, to keep each PR's diff scoped to only
+  its own new work rather than re-including every earlier unmerged PR's
+  changes).
+- Blocker, unchanged from prior passes: PR #1's sole author/collaborator
+  (`p1kp`) cannot self-approve, and `enforce_admins=true` blocks an admin
+  bypass too - this remains a genuine, structural bootstrap problem that
+  requires the repository owner to resolve (add a second reviewer, or
+  perform the one-time bootstrap merge/approval themselves). Nothing
+  about branch protection was touched or weakened.
+- `main` unchanged at `21547d5` (still matches published `aep-platform
+  0.1.1` exactly). Real WINFOTEST smoke (`aep scan`) and full P1 UI
+  chain (Trust panel/evidence/approval identity/AI provenance/
+  reliability) both reverified live against the current stacked branch
+  tip with zero regressions and zero console errors. No version bump -
+  correctly deferred until after merge, per every prior pass's own
+  sequencing.
