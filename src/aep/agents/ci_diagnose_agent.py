@@ -77,7 +77,8 @@ class DiagnoseCIFailureAgent:
             Evidence(source="github.workflow_jobs", captured_at=datetime.now(timezone.utc).isoformat(),
                      exit_code=1, summary=failure_context[:500]),
             Evidence(source="ci_diagnose_agent.model_call", captured_at=datetime.now(timezone.utc).isoformat(),
-                     exit_code=0, summary=f"model={diagnosis.model} proposed: {bug_description[:200]}"),
+                     exit_code=0, summary=f"provider={diagnosis.provider_name} model={diagnosis.model} "
+                                           f"proposed: {bug_description[:200]}"),
         ]
 
         follow_up = build_fix_verify_push_chain(
