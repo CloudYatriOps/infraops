@@ -55,8 +55,8 @@ class CodeAgent:
 
         evidence = [
             Evidence(source="code_agent.model_call", captured_at=datetime.now(timezone.utc).isoformat(),
-                     exit_code=0, summary=f"model={result.model} tokens_in={result.input_tokens} "
-                                           f"tokens_out={result.output_tokens}"),
+                     exit_code=0, summary=f"provider={result.provider_name} model={result.model} "
+                                           f"tokens_in={result.input_tokens} tokens_out={result.output_tokens}"),
             Evidence(source="git.commit", captured_at=datetime.now(timezone.utc).isoformat(),
                      exit_code=0 if commit_result["ok"] else 1, summary=commit_result["stdout"][:500]),
         ]

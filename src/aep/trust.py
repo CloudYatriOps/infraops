@@ -27,6 +27,7 @@ free-text "reasoning" to decide a trust level.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -129,6 +130,8 @@ class TrustContract:
     rollback_verified: bool = False
     post_change_events: list[str] = field(default_factory=list)
     permanent_evidence_refs: list[str] = field(default_factory=list)
+    ai_provenance: list[dict] = field(default_factory=list)
+    approval_identity: Optional[str] = None
 
     def to_dict(self) -> dict:
         return {
@@ -144,6 +147,8 @@ class TrustContract:
             "verification_status": self.verification_status,
             "policy": {"matched_rule": self.policy_rule},
             "authorization": {"authorized_by": self.authorized_by},
+            "ai_provenance": self.ai_provenance,
+            "approval_identity": self.approval_identity,
             "tools_used": self.tools_used,
             "skills_used": self.skill_used,
             "outcome": {"status": self.outcome, "verified": self.outcome_verified},
@@ -234,9 +239,29 @@ def build_trust_contract(task: Task, events: Optional[list[Event]] = None,
         policy_evt and policy_evt.decision == PolicyDecisionType.REQUIRE_APPROVAL.value
     )
     dimensions = _VERIFICATION_DIMENSIONS + (("human_approval",) if approval_was_required else ())
+    approval_identity: Optional[str] = None
     if approval_evt is not None:
         verified.append("human_approval")
         authorized_by = f"human:{approval_evt.actor}"
+        approval_identity = approval_evt.actor  # Trust P1.2/P1.5: the identity bound to this decision
+
+    # Trust P1.1/P1.5: AI provenance, parsed from the provider/model
+    # identity every real AI-calling agent now records (code_agent.py,
+    # ci_diagnose_agent.py - see approvals.py-style "one shared shape"
+    # convention: `provider=<x> model=<y>` in a `*.model_call` Evidence
+    # summary). Absent provider identity is reported as UNVERIFIED
+    # provenance, never invented.
+    ai_provenance: list[dict] = []
+    for e in task.evidence:
+        if e.source.endswith(".model_call"):
+            provider_match = re.search(r"provider=(\S+)", e.summary)
+            model_match = re.search(r"model=(\S+)", e.summary)
+            ai_provenance.append({
+                "source": e.source,
+                "provider": provider_match.group(1) if provider_match else "UNVERIFIED",
+                "model": model_match.group(1) if model_match else "UNVERIFIED",
+                "captured_at": e.captured_at,
+            })
 
     not_verified = [d for d in dimensions if d not in verified]
     verification_status = compute_verification_status(verified, not_verified)
@@ -281,6 +306,8 @@ def build_trust_contract(task: Task, events: Optional[list[Event]] = None,
         rollback_verified=False,  # Part 33/P0 scope: rollback DRILLS are not implemented yet
         post_change_events=[e.action for e in events],
         permanent_evidence_refs=[task.id] + [e.id for e in events],
+        ai_provenance=ai_provenance,
+        approval_identity=approval_identity,
     )
 
 

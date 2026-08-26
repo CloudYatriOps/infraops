@@ -4434,3 +4434,34 @@ Deliberately not touched this pass: the AI-gateway stack consolidation,
 reliability-metrics instrumentation, trust degradation/recovery
 automation, Event hash-chaining, and L3+ - all explicitly out of scope
 per the review's P0 boundary.
+
+## §50 Trust P1 Hardening: AI provider audit, identity-bound approvals, reliability instrumentation, trust degradation data model
+
+Second slice of the Trust-First Architecture Review's P1 objectives, on
+top of §49. Full detail: `handoff.md`'s "Trust P1 Hardening" section.
+Summary:
+
+- **AI stack audit** (no rewrite): confirmed `providers.router.ModelRouter`
+  is the sole real-task-execution AI path; `ai_gateway.AIGateway` serves
+  only `aep providers` status reporting and the demo. Both now apply
+  input redaction; both agents (`code_agent.py`, `ci_diagnose_agent.py`)
+  now capture `provider_name` in Evidence, not just `model`.
+- `src/aep/approvals.py` (new): identity-bound, scope-checked,
+  fingerprint-snapshot-bound approvals - `Orchestrator.approve`/`reject`
+  reuse it; `_apply_generic_policy_gate` re-validates the fingerprint
+  before ever skipping a fresh policy evaluation for an "already
+  approved" task.
+- `src/aep/reliability.py` (new): the review's 9 reliability metrics as
+  pure functions - explicit window/denominator/minimum sample size,
+  `INSUFFICIENT_DATA` below threshold, never a fabricated rate.
+- `src/aep/trust_degradation.py` (new): the degradation/recovery EVENT
+  DATA MODEL only (trigger, scope, level transition, evidence,
+  timestamp, recovery requirements) - no automatic enforcement, per this
+  phase's explicit boundary.
+- API: `GET /tasks/<id>/trust` extended with `ai_provenance`/
+  `approval_identity`; new `GET /projects/<id>/reliability`.
+- UI: Trust panel extended (approval identity, AI provenance); a small
+  Reliability table added - not the full dashboard.
+
+Deliberately not touched: L5 automatic degradation, the 5-screen Trust
+Dashboard, deleting/merging the two AI stacks into one class.
