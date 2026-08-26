@@ -16,7 +16,7 @@
     {
       "file": "BUGFIX.md",
       "rule": "generic_api_key_assignment",
-      "line": 411,
+      "line": 475,
       "description": "Potential committed secret (generic_api_key_assignment) detected in BUGFIX.md"
     },
     {
