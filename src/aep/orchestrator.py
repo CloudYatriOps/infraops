@@ -13,6 +13,7 @@ from typing import Optional
 
 import json
 
+from . import approvals
 from .agents.base import Agent, build_context
 from .events import EventLogger
 from .failure import NO_AUTO_RETRY, FailureClassifier, classify
@@ -94,20 +95,45 @@ class Orchestrator:
         return self.submit_graph(project_id, [recon, code_fix, sec_scan, run_tests])
 
     # ---- Approval workflow -------------------------------------------
-    def approve(self, task_id: str, decided_by: str) -> None:
+    def _validate_approval_request(self, task_id: str, decided_by: str) -> Task:
+        # Identity-bound (Part 13 of the Trust-First review): an approval
+        # with no real identity behind it is not an approval at all.
+        if not decided_by or not decided_by.strip():
+            raise ValueError("approval must be identity-bound - decided_by is required")
         task = self.store.get_task(task_id)
         if task is None or task.status != TaskStatus.BLOCKED_ON_APPROVAL:
             raise ValueError(f"task {task_id} is not awaiting approval")
+        # Scope violation, defense in depth: the API layer already scopes
+        # by project (see api/app.py::_require_project_scope), but an
+        # orchestrator instance is itself only ever wired to the
+        # project(s) it was built for - never let it approve a task
+        # outside that set even if called directly.
+        if task.project_id not in self.projects:
+            raise ValueError(
+                f"approval scope violation: task {task_id} belongs to project "
+                f"{task.project_id!r}, which this orchestrator does not manage"
+            )
+        return task
+
+    def approve(self, task_id: str, decided_by: str) -> None:
+        task = self._validate_approval_request(task_id, decided_by)
         task.status = TaskStatus.READY
         task.approval_status = "APPROVED"
+        # Snapshot-bind the approval to exactly what was evaluated at this
+        # moment (approvals.action_fingerprint) - see
+        # `_apply_generic_policy_gate` for where this is re-checked before
+        # ever letting an approval silently authorize a changed/different
+        # action.
+        task.evidence.append(Evidence(
+            source=approvals.APPROVAL_EVIDENCE_SOURCE, captured_at=now_iso(), exit_code=0,
+            summary=f"approved by {decided_by}", raw_output_ref=approvals.action_fingerprint(task),
+        ))
         self.store.save_task(task)
         self.logger.log(actor=decided_by, action="approval_granted",
                          project_id=task.project_id, task_id=task_id)
 
     def reject(self, task_id: str, decided_by: str, reason: str = "") -> None:
-        task = self.store.get_task(task_id)
-        if task is None or task.status != TaskStatus.BLOCKED_ON_APPROVAL:
-            raise ValueError(f"task {task_id} is not awaiting approval")
+        task = self._validate_approval_request(task_id, decided_by)
         task.status = TaskStatus.CANCELLED
         task.approval_status = "REJECTED"
         self.store.save_task(task)
@@ -148,8 +174,18 @@ class Orchestrator:
         core gap: DENY has no such issue (a denied task is CANCELLED, a
         terminal state that's never scheduled again), only REQUIRE_APPROVAL
         re-enters the scheduler after approve() sets it back to READY.
+
+        Trust P1.2: that skip is only safe as long as the approval still
+        covers the EXACT action it was granted for.
+        `approvals.approval_still_covers_current_action` re-checks the
+        fingerprint recorded at approval time against the task's current
+        policy_action/policy_context - a stale approval (recorded for a
+        state that has since changed) falls through to a REAL, fresh
+        policy evaluation below instead of silently authorizing whatever
+        the task has become. An approval for one action must never
+        authorize another.
         """
-        if task.approval_status == "APPROVED":
+        if approvals.approval_still_covers_current_action(task):
             return None
         action = task.payload.get("policy_action")
         if not action:

@@ -1984,3 +1984,178 @@ single-user product) - the standalone `/findings` nav tab will now show
 one row per (scan run × finding) rather than a deduplicated "current"
 view; noted here rather than silently changed. No PyPI publish, no push
 without fresh explicit authorization for this pass's commits.
+
+## Trust-First Foundation (P0)
+
+Implements only the P0 slice of the approved Trust-First Architecture
+Review: a Trust Contract read-model, the four-state verification status,
+a structural scanner-failure-never-PASS invariant, and default-on skill
+gating for L2+ mutations. Deliberately NOT done: full Trust Dashboard,
+reliability metrics, trust degradation automation, event hash-chaining,
+AI-stack consolidation, L3-L5 - see the review's P0/P1/P2/P3 priority
+list for what comes next.
+
+- **Trust Contract** (`src/aep/trust.py`, new module): a pure projection
+  over `Task`/`Evidence`/`Event` - no new table, no second source of
+  truth. `build_trust_contract(task, events)` answers the review's 18
+  questions; `not_verified` is always an explicit list, never a silent
+  omission. Exposed at `GET /tasks/<id>/trust`.
+- **Verification status**: `VERIFIED`/`PARTIALLY_VERIFIED`/`UNVERIFIED`/
+  `CONTRADICTED` - a 4-state field, never a numeric confidence headline.
+  An empty `verified` list is always `UNVERIFIED`, regardless of any
+  confidence number already present on a finding.
+- **Trust levels L0-L2** (`compute_trust_level`): deterministic, never
+  computed from AI-authored narrative text. `L2` ("verified
+  remediation") requires every criterion (task succeeded, verification
+  status `VERIFIED`, policy did not deny, required skill resolved) -
+  missing any one caps the level at `L1`/`L0`.
+- **BUG-0027** (found implementing the scanner invariant, see BUGFIX.md):
+  four real scanners (`gitleaks`/`semgrep`/`checkov`/`checkov_k8s`) could
+  read malformed/unparseable tool output as a clean `PASS` because
+  `scan.py::_from_record` never checked for a parse failure, only
+  `finding_count`. `pip_audit_scanner.py` had the identical shape feeding
+  `_dependency_result` directly. Fixed at the shared choke point
+  (`SecurityScanRecord.parse_error`, checked first in `_from_record`) and
+  in each scanner's malformed-output branch.
+- **Skill gate default-on** (`bootstrap.py::build_orchestrator`): was
+  strictly opt-in (`skill_registry=None` unless a caller passed one),
+  meaning L2+ mutating task types could run without their required skill
+  ever resolving. Now defaults to a real, in-memory `SkillRegistry`
+  seeded via the existing `seed_canonical_skills()` (same path the CLI/
+  API already use) - every `TASK_SKILL_RULES`-covered task type resolves
+  out of the box (verified: all 18 required skill ids are covered by
+  `CANONICAL_SKILLS`), and a genuinely missing/unpublished skill now
+  actually blocks, rather than the gate being silently off everywhere.
+  `skill_gate_enabled=False` is the explicit opt-out for a caller that
+  deliberately wants pre-P0 behavior.
+- **UI** (`ui/src/pages.tsx`): a small **Trust** section on the existing
+  Project Detail scan view - Trust Level, Verification, what was
+  verified/NOT verified, policy, rollback. Not the full Trust Dashboard
+  from the review (Screens 1-5) - that's P1/P2.
+- **Verification**: `aep scan` against
+  `C:\Users\KaranParmar\Github\WINFOTEST\winfotest-infra` reproduced the
+  exact expected Detected/Security/Finding output before and after this
+  pass (the fix is inert on this repo - no gitleaks/semgrep/checkov
+  scanner runs against it). The same result was confirmed live in the
+  browser: created the project, ran Scan Now, and the Trust section
+  rendered `L1`/`PARTIALLY_VERIFIED`/`verified: scanner_execution`/
+  `not_verified: independent_rescan, tests_executed, policy_evaluated,
+  skill_requirements` - matching a direct Python-level check of the same
+  contract exactly. No console errors, no secret-shaped values anywhere
+  in the rendered page.
+- **Not done, deliberately**: `npm_audit_scanner.py` has the identical
+  malformed-JSON-swallow pattern as the fixed `pip_audit_scanner.py` but
+  is not wired into `scan.py`'s posture computation today - left
+  unchanged and flagged in BUG-0027 rather than silently fixed, since
+  fixing it wouldn't change any currently-reachable behavior. Deployment/
+  database-migration task types are excluded from `MUTATING_TASK_TYPES`
+  (L2 scope) on purpose - their trust model is Level 4 territory per the
+  review, out of scope here.
+
+## Trust P1 Hardening
+
+Second slice of the Trust-First Architecture Review, stacked on Trust P0
+(see the section above). Explicitly NOT done: full 5-screen Trust
+Dashboard, L5 automatic degradation, any AI-stack deletion.
+
+- **AI provider consolidation (audit, not a rewrite)**: mapped every real
+  caller of both `providers.router.ModelRouter` and `ai_gateway.AIGateway`
+  before changing anything (`tests/test_trust_p1.py::
+  test_every_real_agent_ai_call_resolves_through_the_same_router`, grep-
+  verified). Finding: they don't actually compete for the same call site -
+  `ModelRouter` is the sole path real orchestrator task execution uses
+  (`code_agent.py`, `ci_diagnose_agent.py`); `AIGateway`/`OmniRouteProvider`
+  are used only by `aep providers` status reporting and the demo's canned
+  response. Declared this explicitly in `ai_gateway/__init__.py`'s
+  docstring rather than force-merging two differently-shaped APIs for no
+  functional gain. Closed the one real gap found: neither agent captured
+  `provider_name` in its Evidence (only `model`) - both now do. Added
+  the same redaction discipline to `AIGateway.complete()` as defense in
+  depth (no real caller hands it untrusted content today).
+- **Identity-bound approvals** (`src/aep/approvals.py`, new):
+  `Orchestrator.approve`/`reject` now require a real, non-empty identity
+  (`decided_by`), check the task belongs to a project this orchestrator
+  actually manages (scope violation), and snapshot-bind the approval to
+  an `action_fingerprint` (sha256 of the exact `policy_action`/
+  `policy_context` approved) stored in the existing `Evidence.raw_output_ref`
+  field - no schema change. `_apply_generic_policy_gate`'s previous
+  unconditional "approval_status == APPROVED -> skip re-evaluation" is
+  now `approvals.approval_still_covers_current_action(task)` - a stale
+  approval (recorded for a state that has since changed) falls through
+  to a REAL, fresh policy evaluation instead of silently authorizing
+  whatever the task has become.
+- **Reliability instrumentation** (`src/aep/reliability.py`, new): all 9
+  metrics from the architecture review, each with an explicit window,
+  denominator, and minimum sample size; below threshold always reports
+  `INSUFFICIENT_DATA`/`value=None`, never a fabricated 0%/100%. Pure
+  functions over caller-supplied outcome lists - no database access, no
+  ML score. Wired into `GET /projects/<id>/reliability`, computing 3 of
+  the 9 from real persisted Task/Event data (`verification_pass_rate`
+  from scan tasks, `auto_fix_success_rate` from remediation task types,
+  `policy_violation_rate` from real `policy_evaluated` events) and
+  honestly reporting the other 6 as insufficient (no suppression/
+  deployment-record volume exists yet in this codebase to source them).
+- **Trust degradation data model** (`src/aep/trust_degradation.py`,
+  new): `DegradationEvent`/`record_degradation_event()` - trigger,
+  project/action-class scope, previous/new level, evidence refs,
+  recovery requirements, timestamp. Data model only, verified by test
+  (`test_degradation_event_records_required_fields_never_auto_applies`)
+  to have zero references to `orchestrator` - no automatic production
+  behavior exists yet, deliberately, per this pass's scope.
+- **Trust API extension**: `GET /tasks/<id>/trust` now also returns
+  `ai_provenance` (parsed from `*.model_call` Evidence, `UNVERIFIED` if
+  absent, never invented) and `approval_identity`. New
+  `GET /projects/<id>/reliability`.
+- **UI**: the existing Trust panel gained Approval identity and AI
+  provenance lines; a new minimal Reliability table (metric/status/
+  value/sample size) sits next to it - not the 5-screen dashboard.
+- **Verification**: `aep scan winfotest-infra` reproduced byte-for-byte
+  the same output before/after. Browser-verified live: Trust panel shows
+  correct Approval identity/AI provenance placeholders for a read-only
+  scan, Reliability table shows all 9 metrics honestly `INSUFFICIENT_DATA`
+  (verification_pass_rate's denominator=1, correctly below its min
+  sample of 10) - zero console errors.
+- **Bug found and fixed during this pass** (not a BUGFIX.md entry - a
+  test-harness false positive, not a defect in AEP): the new
+  `/projects/<id>/reliability` endpoint's variable names (`policy_events`/
+  `policy_decisions`) tripped `test_api_threat_model.py`'s naive
+  string-slice check of the `/repositories/<project_id>` handler, purely
+  because the new route was physically defined between that handler and
+  `/agents` in `api/app.py`'s source. Relocated the new endpoint next to
+  `/tasks/<id>/trust` instead of renaming around the check a second time -
+  same root cause class as a prior pass's "policy" word-collision, this
+  time fixed by moving the code rather than word-smithing it.
+- Full suite: 879 passed, 0 failed, 28 skipped (up from 859 - 20 new
+  tests, no regressions).
+
+## PR Chain Consolidation + Release Status (no code changes this pass)
+
+Pure audit/verification pass - zero source changes. Status as of this
+check:
+
+- **P0 Trust Foundation: COMPLETE** (PR #2). **P1 Trust Hardening:
+  COMPLETE** (PR #3, AI stack consolidation delivered as an audited
+  authoritative-path decision, not a merge of the two stacks - see the
+  section above for why that's the correct, safer outcome). **P2/P3:
+  NOT STARTED.** Trust Dashboard (5-screen) and L5 autonomy: **NOT
+  STARTED.**
+- PR chain: #1 (governance/scan-lifecycle) -> #2 (P0, based on #1) -> #3
+  (P1, based on #2). All three MERGEABLE per GitHub, all still open.
+  #2/#3 show no CI runs - expected, not a defect: `.github/workflows/
+  ci.yml` triggers only on `pull_request: branches: [main]`, and neither
+  targets `main` yet (by design, to keep each PR's diff scoped to only
+  its own new work rather than re-including every earlier unmerged PR's
+  changes).
+- Blocker, unchanged from prior passes: PR #1's sole author/collaborator
+  (`p1kp`) cannot self-approve, and `enforce_admins=true` blocks an admin
+  bypass too - this remains a genuine, structural bootstrap problem that
+  requires the repository owner to resolve (add a second reviewer, or
+  perform the one-time bootstrap merge/approval themselves). Nothing
+  about branch protection was touched or weakened.
+- `main` unchanged at `21547d5` (still matches published `aep-platform
+  0.1.1` exactly). Real WINFOTEST smoke (`aep scan`) and full P1 UI
+  chain (Trust panel/evidence/approval identity/AI provenance/
+  reliability) both reverified live against the current stacked branch
+  tip with zero regressions and zero console errors. No version bump -
+  correctly deferred until after merge, per every prior pass's own
+  sequencing.

@@ -112,6 +112,13 @@ class AIGateway:
 
     def complete(self, category: str, prompt: str, max_tokens: int = 1024,
                  exclude_provider_id: Optional[str] = None) -> tuple[CompletionResponse, RoutingDecision]:
+        # Trust P1.1: same redaction discipline `providers.base.render_safe_prompt`
+        # applies on the real task-execution path (see that module's docstring
+        # for which path is authoritative). No caller today hands this gateway
+        # untrusted repository content (see this module's own docstring) - this
+        # is defense in depth, not currently exercised against real repo data.
+        from ..redaction import redact
+        prompt = redact(prompt)
         decision = self.route(category, exclude_provider_id=exclude_provider_id)
         provider = self.providers[decision.provider_id]
         model = next((m for m in provider.list_models() if m.model_id == decision.model_id), None)

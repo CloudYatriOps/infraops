@@ -24,7 +24,9 @@ from ..deployment.evidence import list_deployment_evidence
 from ..operations.memory import list_incidents
 from ..runtime.status import build_runtime_status_payload
 from ..cli import _build_providers_payload
+from .. import reliability
 from .. import scan_lifecycle
+from .. import trust
 from . import auth
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
@@ -725,6 +727,57 @@ def create_app(db_backend: Optional[str] = None) -> Flask:
         if scope_check:
             return scope_check
         return jsonify(json.loads(task.to_json()))
+
+    @app.get("/tasks/<task_id>/trust")
+    def task_trust(task_id: str):
+        """Trust P0.6: the Trust Contract read-model for one task, assembled
+        entirely from the same Task/Event data `get_task`/`task_evidence`
+        above already expose - no new source of truth."""
+        task = app.config["AEP_STORE"].get_task(task_id)
+        if task is None:
+            return jsonify({"error": "not found"}), 404
+        scope_check = _require_project_scope(task.project_id)
+        if scope_check:
+            return scope_check
+        events = app.config["AEP_STORE"].query_events(project_id=task.project_id, task_id=task_id)
+        contract = trust.build_trust_contract(task, events=events)
+        return jsonify(contract.to_dict())
+
+    @app.get("/projects/<project_id>/reliability")
+    def project_reliability(project_id: str):
+        """Trust P1.3/P1.5: real reliability metrics for this project,
+        computed by `reliability.py`'s pure functions over actual
+        persisted Task/Event outcomes - never a fabricated score. Most
+        metrics will legitimately report INSUFFICIENT_DATA on a young
+        project; that is correct behavior, not a bug."""
+        record = _get_project_or_none(project_id)
+        if record is None:
+            return jsonify({"error": "not found"}), 404
+        store = app.config["AEP_STORE"]
+        tasks = store.list_tasks(project_id=project_id)
+
+        scan_outcomes = [t.status == TaskStatus.SUCCEEDED for t in tasks if t.type == "project_scan"]
+        remediation_types = {"dependency_remediate", "security_remediate", "infra_remediate",
+                              "operations_remediate"}
+        remediation_outcomes = [t.status == TaskStatus.SUCCEEDED for t in tasks if t.type in remediation_types]
+        decision_events = store.query_events(project_id=project_id)
+        denial_outcomes = [e.decision == "DENY" for e in decision_events if e.action == "policy_evaluated"]
+
+        metrics = {
+            "verification_pass_rate": reliability.verification_pass_rate(scan_outcomes).to_dict(),
+            "auto_fix_success_rate": reliability.auto_fix_success_rate(remediation_outcomes).to_dict(),
+            "policy_violation_rate": reliability.policy_violation_rate(denial_outcomes).to_dict(),
+            # No real data source exists yet in this codebase for these
+            # (no suppression volume, no DeploymentRecord volume) -
+            # reported honestly as insufficient, never fabricated.
+            "false_positive_rate": reliability.false_positive_rate([]).to_dict(),
+            "rollback_success_rate": reliability.rollback_success_rate([]).to_dict(),
+            "production_failure_rate": reliability.production_failure_rate([]).to_dict(),
+            "verification_escape_rate": reliability.verification_escape_rate([]).to_dict(),
+            "autonomous_action_failure_rate": reliability.autonomous_action_failure_rate([]).to_dict(),
+            "mean_remediation_time": reliability.mean_remediation_time([]).to_dict(),
+        }
+        return jsonify({"project_id": project_id, "metrics": metrics})
 
     @app.get("/tasks/<task_id>/evidence")
     def task_evidence(task_id: str):
