@@ -7,7 +7,7 @@
 # unaffected (see [project.scripts] below and the `all` extra's
 # self-reference, both of which must use THIS name, not the import name).
 name = "aep-platform"
-version = "0.1.1"
+version = "0.1.2"
 description = "AEP: a local-first autonomous engineering and DevSecOps platform - policy-gated task orchestration, a versioned skill registry, and real security/dependency/infrastructure intelligence, backed by a zero-config embedded PostgreSQL. No PostgreSQL install, no Supabase, no remote database, no npm - `pip install aep-platform` then `aep`."
 readme = "README.md"
 # Modern SPDX license metadata (PEP 639). AEP's own source is MIT; see
@@ -59,6 +59,15 @@ dependencies = [
     # the binary genuinely isn't there. It is a runtime dependency of a
     # shipped product feature, not just test tooling.
     "pytest>=8.0",
+    # BUG-0028: `aep` with no args (README's own headline "pip install
+    # aep-platform" -> "aep" quickstart) is `cmd_start`, which imports
+    # `.api.app` unconditionally to serve the packaged UI - that import
+    # was crashing with `ModuleNotFoundError: No module named 'flask'`
+    # on a genuinely bare install, because flask lived under the `api`
+    # optional extra. Verified live in a clean virtualenv with ONLY the
+    # base wheel installed. flask is a real runtime dependency of the
+    # shipped product's primary documented command, not an add-on.
+    "flask>=3.0",
 ]
 
 [project.optional-dependencies]
@@ -67,8 +76,11 @@ dev = ["pytest>=8.0"]  # kept for explicitness; pytest is also a core dep (see a
 # Real Python dependency/CVE scanning (Phase 3). Node.js scanning uses the
 # system `npm` binary directly and needs no Python package.
 dependency-scanning = ["pip-audit>=2.6"]
-# Stage D product API layer (single lightweight framework dependency).
-api = ["flask>=3.0"]
+# BUG-0028: flask moved to core `dependencies` above - `aep` (no args)
+# needs it unconditionally, it was never optional in practice. Kept as
+# an empty extra so `pip install aep-platform[api]` (already-installed
+# scripts/docs) keeps working rather than erroring on an unknown extra.
+api = []
 # BUG-0008: these were previously undeclared anywhere - real functional
 # dependencies (verified by AST-walking every import under src/), each
 # already guarded with a local/lazy `import` inside the function that

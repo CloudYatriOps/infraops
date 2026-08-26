@@ -1,5 +1,69 @@
 # Bug Fixes
 
+## BUG-0028: `aep` (the README's own headline command) crashed on a genuinely bare `pip install aep-platform`
+
+- **Date:** 2026-08-26
+- **Component:** `pyproject.toml` (`[project.dependencies]` vs `[project.optional-dependencies].api`); found during the 0.1.2 release closeout's "Clean Install" verification - installed ONLY the built wheel into a fresh `virtualenv` (no dev extras this session's other testing had been implicitly relying on) and ran the exact commands README.md's own Install/Start sections document.
+
+### Symptom
+```
+ModuleNotFoundError: No module named 'flask'
+  File ".../aep/cli.py", line 1020, in cmd_start
+    from .api.app import create_app
+```
+`aep` with no arguments - literally the second command in README.md's
+Install section, right after `pip install aep-platform` - crashed
+immediately. The embedded local Postgres started and migrated
+correctly first (confirming that half of the zero-config story works),
+but the API/UI layer's import failed unconditionally.
+
+### Root cause
+`flask` was declared under `[project.optional-dependencies].api`
+(`api = ["flask>=3.0"]`), not `[project.dependencies]`. `cmd_start`
+(`aep`'s no-args behavior, the ONLY documented entry point to the
+packaged product UI) imports `aep.api.app` unconditionally - there is
+no code path where `aep` runs without needing Flask. Declaring it
+optional was simply wrong: every real user who ran a bare
+`pip install aep-platform` (the exact command this project's own
+README instructs) and then `aep` would have hit this crash. Confirmed
+this predates the current release cycle entirely - the already-published
+PyPI `aep-platform 0.1.1` (commit `21547d5`) has the identical
+`api = ["flask>=3.0"]` declaration, so this has been broken since the
+product's first public release, silently, because no session's testing
+this year had ever installed from a wheel into a genuinely bare
+environment before - every prior verification pass (including this
+release's own Part 4 UI check) had `flask` already present from an
+earlier `pip install -e ".[...,api,...]"` in the same environment,
+which masked the gap.
+
+### Fix
+Moved `"flask>=3.0"` into `[project.dependencies]`. `api = []` is kept
+(now an empty extra) so `pip install aep-platform[api]` in any existing
+script/doc still succeeds rather than erroring on an unknown extra,
+instead of removing it outright.
+
+### Tests
+- Re-ran the exact clean-install reproduction: fresh `virtualenv`, install
+  only the rebuilt wheel, `aep --version` / `aep --help` / `aep scan
+  <winfotest-infra>` all succeed with no extras. `aep` (full start) now
+  imports `aep.api.app` successfully instead of crashing - verified
+  live, server reaches `Runtime: READY` and serves the UI.
+- No focused unit test added: this is a packaging-declaration fix, not a
+  code-logic change: there is no unit under test to add - the clean-
+  install reproduction above IS the regression test, and it is not
+  something `pytest` (which runs inside an environment that already has
+  every extra installed) can catch by construction.
+
+### Lesson
+A dependency needed unconditionally by a product's OWN default/no-args
+command is not "optional" no matter how it's labeled - and the fastest
+way to miss this class of bug is to keep testing inside a development
+environment that already has every extra installed, since `pytest`
+running inside a dev venv can never observe what a genuinely bare
+`pip install` gives a real user. The clean-install step exists
+specifically to catch this, and did - on the first genuinely clean
+install this product has had in a very long time.
+
 ## BUG-0027: malformed/unparseable scanner output could read as a clean PASS
 
 - **Date:** 2026-08-22
